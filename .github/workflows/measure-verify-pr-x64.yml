@@ -1,0 +1,171 @@
+# ----------------------------------------------------------------------------
+# Copyright 2026 The Netty Project
+#
+# The Netty Project licenses this file to you under the Apache License,
+# version 2.0 (the "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at:
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+# ----------------------------------------------------------------------------
+name: Measure verify-pr on Linux x64
+on:
+  push:
+    branches: [ci/measure-verify-pr-x64]
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'marco-schm/netty'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        repeat: [1, 2, 3]
+        load: [0, 2]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 727edc3b30d6f0ced22353ecf6382f702e88686f
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: zulu
+          java-version: '11'
+      - name: Compare both Maven invocations with cold and warm caches
+        shell: python
+        env:
+          REPEAT: ${{ matrix.repeat }}
+          LOAD: ${{ matrix.load }}
+        run: |
+          import hashlib, json, os, platform, re, shlex, shutil, subprocess, sys, tempfile, time
+          from pathlib import Path
+
+          def memory():
+              fields = Path('/proc/meminfo').read_text().splitlines()
+              return {f.split(':')[0]: int(f.split()[1]) for f in fields if 'kB' in f}
+
+          def oom_count():
+              return int(re.search(r'^oom_kill (\d+)', Path('/proc/vmstat').read_text(), re.M)[1])
+
+          def group_memory(pgid):
+              # RSS includes shared mappings in each process. Track anonymous memory separately.
+              rss = anon = 0
+              for stat in Path('/proc').glob('[0-9]*/stat'):
+                  try:
+                      if int(stat.read_text().rsplit(')', 1)[1].split()[2]) != pgid:
+                          continue
+                      for line in stat.with_name('status').read_text().splitlines():
+                          if line.startswith('VmRSS:'):
+                              rss += int(line.split()[1])
+                          if line.startswith('RssAnon:'):
+                              anon += int(line.split()[1])
+                  except (OSError, ValueError, IndexError):
+                      continue
+              return rss, anon
+
+          def measure(args, work, logfile, load):
+              burners = []
+              try:
+                  for i in range(load):
+                      burners.append(subprocess.Popen([sys.executable, '-c', 'while True: pass']))
+                  peak_rss = peak_anon = peak_swap = 0
+                  low = memory()['MemAvailable']
+                  oom = oom_count()
+                  with logfile.open('w') as log:
+                      start = time.monotonic()
+                      proc = subprocess.Popen(args, cwd=work, stdout=log, stderr=subprocess.STDOUT,
+                                              start_new_session=True)
+                      while True:
+                          pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                          if pid:
+                              break
+                          rss, anon = group_memory(proc.pid)
+                          peak_rss = max(peak_rss, rss)
+                          peak_anon = max(peak_anon, anon)
+                          mem = memory()
+                          low = min(low, mem['MemAvailable'])
+                          peak_swap = max(peak_swap, mem['SwapTotal'] - mem['SwapFree'])
+                          time.sleep(0.5)
+                      proc.returncode = os.waitstatus_to_exitcode(status)
+                      wall = time.monotonic() - start
+                  return dict(rc=proc.returncode, seconds=round(wall, 2),
+                              cpu_s=round(usage.ru_utime + usage.ru_stime, 2),
+                              peak_rss_mib=round(peak_rss / 1024), peak_anon_mib=round(peak_anon / 1024),
+                              min_available_mib=round(low / 1024), peak_swap_mib=round(peak_swap / 1024),
+                              vm_oom_kills=oom_count() - oom)
+              finally:
+                  for child in burners:
+                      child.terminate()
+                      child.wait()
+
+          source = Path.cwd()
+          base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          assert base == '727edc3b30d6f0ced22353ecf6382f702e88686f'
+          repeat, load = int(os.environ['REPEAT']), int(os.environ['LOAD'])
+          host = dict(arch=platform.machine(), cpus=len(os.sched_getaffinity(0)),
+                      ram_mib=memory()['MemTotal'] // 1024, swap_mib=memory()['SwapTotal'] // 1024,
+                      cpu=next(x for x in Path('/proc/cpuinfo').read_text().splitlines() if x.startswith('model name')))
+          print('HOST', json.dumps(host), flush=True)
+          assert host['arch'] == 'x86_64' and host['cpus'] == 4 and 14000 <= host['ram_mib'] <= 17000
+          workflow = (source / '.github/workflows/ci-pr.yml').read_text()
+          os.environ['MAVEN_OPTS'] = re.search(r'^  MAVEN_OPTS: (.*)$', workflow, re.M)[1]
+          verify = workflow.split('\n  verify-pr:\n')[1].split('      - name: Verify with Maven\n        run: ')[1]
+          serial = shlex.split(verify.splitlines()[0])
+          assert serial == './mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true'.split()
+          m2 = Path.home() / '.m2'
+          m2.mkdir(exist_ok=True)
+          shutil.copy(source / '.github/maven-ci-settings.xml', m2 / 'settings.xml')
+          subprocess.run(['./mvnw', '-version'], check=True)
+          repo = m2 / 'repository'
+          assert not repo.exists() or not any(repo.iterdir())
+          order = ['serial', 'T2'] if repeat % 2 else ['T2', 'serial']
+          results = []
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
+              root = Path(tmp)
+              seed = root / 'seed'
+              work = root / 'checkout'
+              cargo = root / 'cargo'
+              os.environ['CARGO_HOME'] = str(cargo)
+              for cache, variants in [('cold', order), ('warm', order[::-1])]:
+                  if cache == 'warm' and not seed.exists():
+                      print('No successful cold build to seed a warm cache')
+                      break
+                  for variant in variants:
+                      for path in (work, repo, cargo):
+                          if path.exists():
+                              shutil.rmtree(path)
+                      if cache == 'warm':
+                          shutil.copytree(seed, repo)
+                      subprocess.run(['git', 'clone', '-q', '--no-checkout', str(source), str(work)], check=True)
+                      subprocess.run(['git', 'checkout', '-q', '--detach', base], cwd=work, check=True)
+                      args = serial.copy()
+                      if variant == 'T2':
+                          args.insert(3, '-T2')
+                      log = root / 'build.log'
+                      print('START', repeat, load, cache, variant, args, flush=True)
+                      row = measure(args, work, log, load)
+                      text = log.read_text(errors='replace')
+                      goals = sorted(re.findall(r'^\[INFO\] --- (.+? @ [^ ]+) ---', text, re.M))
+                      row.update(repeat=repeat, load=load, cache=cache, variant=variant,
+                                 modules=text.count(' SUCCESS ['), goals=len(goals),
+                                 checkstyle=text.count('You have 0 Checkstyle violations.'),
+                                 revapi=text.count('API checks completed without failures'),
+                                 digest=hashlib.sha256('\n'.join(goals).encode()).hexdigest(),
+                                 success=row['rc'] == 0 and 'BUILD SUCCESS' in text)
+                      results.append(row)
+                      print('MEASURE', json.dumps(row), flush=True)
+                      if not row['success']:
+                          print('\n'.join('LOG ' + line[:500] for line in text.splitlines()[-60:]))
+                      elif cache == 'cold' and not seed.exists():
+                          shutil.copytree(repo, seed)
+          assert len(results) == 4 and all(r['success'] for r in results)
+          assert len({r['digest'] for r in results}) == 1
