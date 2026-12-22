@@ -3519,6 +3519,9 @@ public abstract class SSLEngineTest {
     @MethodSource("newTestParams")
     @ParameterizedTest
     public void testSessionCacheTimeout(SSLEngineTestParam param) throws Exception {
+        assumeTrue(param.type() == BufferType.Direct,
+                "The session timeout does not depend on the buffer type, so only sleep for one of them");
+
         clientSslCtx = wrapContext(param, SslContextBuilder.forClient()
                 .trustManager(InsecureTrustManagerFactory.INSTANCE)
                 .sslProvider(sslClientProvider())

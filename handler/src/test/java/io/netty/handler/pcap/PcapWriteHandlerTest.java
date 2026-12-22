@@ -130,7 +130,7 @@ public class PcapWriteHandlerTest {
             DatagramPacket datagram = new DatagramPacket(payload.copy(),
                     (InetSocketAddress) channelFutureServer.channel().localAddress());
             assertTrue(clientChannel.writeAndFlush(datagram).sync().isSuccess());
-            assertTrue(eventLoopGroup.shutdownGracefully().sync().isSuccess());
+            assertTrue(eventLoopGroup.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync().isSuccess());
 
             // if sharedOutputStream is true or writeGlobalHeaders is false, we don't verify the global headers.
             verifyUdpCapture(!sharedOutputStream && writeGlobalHeaders,
@@ -560,7 +560,7 @@ public class PcapWriteHandlerTest {
             serverChannelFuture.channel().close().sync();
 
             // Shut down all event loops to terminate all threads.
-            assertTrue(group.shutdownGracefully().sync().isSuccess());
+            assertTrue(group.shutdownGracefully(0, 0, TimeUnit.MILLISECONDS).sync().isSuccess());
 
             // if sharedOutputStream is true or writeGlobalHeaders is false, we don't verify the global headers.
             verifyTcpHandshakeCapture(
