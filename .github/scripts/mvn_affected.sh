@@ -23,8 +23,9 @@
 #   a,b,c                 build a, b and c and the modules they depend on (-am) without running tests, then run
 #                         the full lifecycle (including the tests) for a, b and c only.
 #
-# Modules that depend on the affected modules are intentionally not built. The one full build that is done
-# per PR covers them.
+# Modules that depend on the affected modules are intentionally not tested. The one leg that sets
+# NETTY_AFFECTED_DEPENDENTS=true covers them: it builds everything without running tests, then runs the full
+# lifecycle for a, b, c and all modules that (transitively) depend on them.
 #
 # Usage: mvn_affected.sh <maven arguments>
 #
@@ -46,11 +47,29 @@ case "$AFFECTED" in
         ;;
 esac
 
+if [ "$NETTY_AFFECTED_DEPENDENTS" = "true" ]; then
+    # Almost everything depends on these, so a single full build is faster than two passes.
+    for module in common buffer resolver transport codec-base testsuite-common jfr-stub varhandle-stub ffm-stub; do
+        case ",$AFFECTED," in
+            *",$module,"*) exec "$MVN" "$@" ;;
+        esac
+    done
+fi
+
 # Second pass operates on the output of the first one, so don't clean it away again.
 ARGS_WITHOUT_CLEAN=()
 for arg in "$@"; do
     [ "$arg" = "clean" ] || ARGS_WITHOUT_CLEAN+=("$arg")
 done
+
+if [ "$NETTY_AFFECTED_DEPENDENTS" = "true" ]; then
+    echo "Building affected modules and everything that depends on them: $AFFECTED"
+    echo "Pass 1/2: build (and install) all modules without tests"
+    "$MVN" "$@" -DskipTests=true
+    echo "Pass 2/2: run the tests of $AFFECTED and the modules that depend on them"
+    "$MVN" "${ARGS_WITHOUT_CLEAN[@]}" -pl "$AFFECTED" -amd
+    exit 0
+fi
 
 echo "Building affected modules: $AFFECTED"
 echo "Pass 1/2: build (and install) $AFFECTED and their dependencies without tests"

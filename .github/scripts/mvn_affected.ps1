@@ -17,6 +17,7 @@
 # PowerShell port of mvn_affected.sh for the Windows build, which must not run under Git bash
 # (its PATH puts GNU coreutils' link.exe in front of the MSVC linker, which breaks the quiche build).
 # Keep the behavior in sync with mvn_affected.sh, see there for the description of NETTY_AFFECTED_MODULES.
+# NETTY_AFFECTED_DEPENDENTS is not supported, it is only used by a Linux leg.
 #
 # Usage: mvn_affected.ps1 <maven arguments>
 #
