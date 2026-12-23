@@ -16,6 +16,9 @@
 name: Build project on RiscV 64
 
 on:
+  push:
+    branches: [ "ci/measure-riscv64-jdk25" ]
+
   schedule:
     - cron: '30 1 * * *'  # At 01:30 every day.
 
