@@ -1,0 +1,47 @@
+# ----------------------------------------------------------------------------
+# Copyright 2026 The Netty Project
+#
+# The Netty Project licenses this file to you under the Apache License,
+# version 2.0 (the "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at:
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+# ----------------------------------------------------------------------------
+name: Cancel PR Jobs on Close
+
+# Frees the runners when a PR is closed without being merged, cancel-on-merge.yml takes care of the merged ones.
+#
+# This does not need a token that is allowed to cancel runs, which a pull_request run of a PR from a fork does not get:
+# concurrency groups are shared by all workflows of the repository, so a job that enters the group of another workflow
+# with cancel-in-progress cancels its run. When the PR is reopened the workflows are started again as usual.
+#
+# GitHub does not start pull_request workflows for a PR that has a merge conflict, its runs are not cancelled.
+on:
+  pull_request:
+    types: [ closed ]
+    branches: [ "4.1", "4.2", "5.0" ]
+
+permissions: {}
+
+jobs:
+  cancel:
+    if: ${{ !github.event.pull_request.merged }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The names of the workflows that are triggered by pull_request
+        workflow: [ "Build PR", "CodeQL", "Verify native library loading on musl" ]
+    # Must match the concurrency group of these workflows: ${{ github.workflow }}-${{ github.ref }}
+    concurrency:
+      group: ${{ matrix.workflow }}-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    steps:
+      - name: Cancelled by entering the concurrency group
+        run: "true"
