@@ -12,8 +12,6 @@ services:
       # java_version variants instead of being rebuilt per matrix leg.
       cache_from:
         - type=registry,ref=ghcr.io/netty/netty-build-cache:centos7
-      cache_to:
-        - type=registry,ref=ghcr.io/netty/netty-build-cache:centos7,mode=max,ignore-error=true
 
   build:
     image: netty:centos-7-1.11

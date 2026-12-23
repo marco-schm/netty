@@ -18,6 +18,8 @@ name: Build project with leak detection
 # The PR build only tests the modules that are affected by a change with leak detection. This tests all of them, so
 # leaks and flaky tests that do not depend on a change are found as well.
 on:
+  push:
+    branches: [ ci/measure-leak-dependents ]
   schedule:
     - cron: '30 2 * * *'  # At 02:30 every day.
 
