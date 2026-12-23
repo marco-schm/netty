@@ -19,7 +19,7 @@
 #
 #   ALL              a change outside of a single module (root pom, build setup, CI, dev-tools ...) so
 #                    everything needs to be built
-#   NONE             only files that can't influence the build (docs, license files ...) changed
+#   NONE             only files that can't influence the build (docs, license files, other workflows ...) changed
 #   a,b,c            comma separated list of modules that contain changes
 #
 # Usage: detect_affected_modules.sh <base-rev>
@@ -47,8 +47,11 @@ ALL_MODULES=",$(sed -n 's:.*<module>\(.*\)</module>.*:\1:p' pom.xml | tr '\n' ',
 GLOBAL_MODULES=",dev-tools,"
 
 # Changed files that never influence the build. Everything else outside of a module forces a full build.
+# The other workflows are not used by the PR build (ci-pr.yml), so running its tests would not verify them.
 is_ignorable() {
     case "$1" in
+        .github/workflows/ci-pr.yml) return 1 ;;
+        .github/workflows/*.yml) return 0 ;;
         *.md|LICENSE*|NOTICE*|license/*|.gitignore|.gitattributes|.editorconfig|.github/ISSUE_TEMPLATE/*|.github/*.md) return 0 ;;
         *) return 1 ;;
     esac
