@@ -105,8 +105,17 @@ jobs:
           restore-keys: |
             cache-maven-linux-
 
+      # Seeded by ci-maven-cache.yml. Without a match (codec-native-quic/pom.xml changed) they are built from source.
+      # Pinned to v5.1.0
+      - name: Restore BoringSSL and quiche
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/netty-native-libs
+          key: cache-native-libs-ubuntu-22.04-${{ hashFiles('codec-native-quic/pom.xml') }}
+
       - name: Verify with Maven
-        run: ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+        run: ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
 
       # Pinned to v5.1.0
       - name: Save local Maven repository
@@ -151,6 +160,15 @@ jobs:
             cache-maven-${{ hashFiles('**/pom.xml') }}
             cache-maven-
 
+      # See verify-pr
+      # Pinned to v5.1.0
+      - name: Restore BoringSSL and quiche
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/netty-native-libs
+          key: cache-native-libs-ubuntu-22.04-${{ hashFiles('codec-native-quic/pom.xml') }}
+
       - name: Install Maven ${{ env.MAVEN4_VERSION }}
         run: |
           set -eu
@@ -162,7 +180,7 @@ jobs:
           echo "$RUNNER_TEMP/apache-maven-${MAVEN4_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Verify with Maven 4
-        run: mvn -V -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
+        run: mvn -V -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
 
       - name: print JVM thread dumps when cancelled
         uses: ./.github/actions/thread-dump-jvms

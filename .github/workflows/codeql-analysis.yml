@@ -85,8 +85,18 @@ jobs:
       - name: Install tools / libraries
         run: sudo apt-get update && sudo apt-get -y install autoconf automake libtool make tar cmake perl ninja-build git cargo
 
+      # Seeded by ci-maven-cache.yml, see there. Not used for cpp, which only analyzes what is compiled in this job.
+      # Pinned to v5.1.0
+      - name: Restore BoringSSL and quiche
+        if: ${{ matrix.language == 'java' }}
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        continue-on-error: true
+        with:
+          path: ~/netty-native-libs
+          key: cache-native-libs-ubuntu-22.04-${{ hashFiles('codec-native-quic/pom.xml') }}
+
       - name: Compile project
-        run: ./mvnw -B -ntp clean package -DskipTests=true -DskipH3Spec=true
+        run: ./mvnw -B -ntp clean package -DskipTests=true -DskipH3Spec=true ${{ matrix.language == 'java' && '-DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"' || '' }}
 
       # Pinned to v4.38.0
       - name: Perform CodeQL Analysis

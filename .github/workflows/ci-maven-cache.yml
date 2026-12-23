@@ -88,6 +88,30 @@ jobs:
           restore-keys: |
             cache-maven-linux-
 
+      # The static BoringSSL and quiche libraries codec-native-quic links against, used by verify-pr and
+      # verify-pr-maven4 (ci-pr.yml) and by the java analysis (codeql-analysis.yml). The commits and flags they are
+      # built with are all part of the pom.xml. There must be no restore-keys: the build uses whatever is in the
+      # directories without checking the version. Everything that gets published builds them from source.
+      # Pinned to v5.1.0
+      - name: Restore BoringSSL and quiche
+        id: native-libs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/netty-native-libs
+          key: cache-native-libs-ubuntu-22.04-${{ hashFiles('codec-native-quic/pom.xml') }}
+
+      - name: Build BoringSSL and quiche
+        if: ${{ steps.native-libs.outputs.cache-hit != 'true' }}
+        run: ./mvnw -B -ntp --file pom.xml package -pl codec-native-quic -am -Pfast -DskipTests=true -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
+
+      # Pinned to v5.1.0
+      - name: Save BoringSSL and quiche
+        if: ${{ steps.native-libs.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/netty-native-libs
+          key: ${{ steps.native-libs.outputs.cache-primary-key }}
+
       # We use "verify" (and not "install") on purpose so no netty artifacts end up in the cache.
       #
       # 1. What verify-pr does, this also resolves the maven plugins, the revapi baseline, ...
@@ -101,9 +125,9 @@ jobs:
       - name: Resolve the dependencies
         if: ${{ steps.cache.outputs.cache-hit != 'true' }}
         run: |
-          ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true
-          ./mvnw -B -ntp --file pom.xml verify -Pfast -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora
-          ./mvnw -B -ntp --file pom.xml verify -Pfast,boringssl -DskipTests=true
+          ./mvnw -B -ntp --file pom.xml verify -DskipTests=true -DskipH3Spec=true -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
+          ./mvnw -B -ntp --file pom.xml verify -Pfast -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
+          ./mvnw -B -ntp --file pom.xml verify -Pfast,boringssl -DskipTests=true -DboringsslHomeDir="$HOME/netty-native-libs/boringssl" -DquicheHomeDir="$HOME/netty-native-libs/quiche"
 
       # The surefire provider is only resolved when the tests are executed, which is not the case when they are skipped.
       # Run the plugin with a test filter that does not match anything so it is resolved but nothing is executed.
