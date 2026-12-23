@@ -352,11 +352,11 @@ jobs:
           - setup: linux-x86_64-java26
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.26.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.26.yaml run build-affected-only"
-          # The one leg that always builds and tests everything (with leak detection), so leaks in modules
-          # depending on a changed one are still found. All the other legs only build the affected modules.
+          # The one leg that also tests the modules that depend on the affected ones (with leak detection), so
+          # leaks in them are still found. All the other legs only test the affected modules.
           - setup: linux-x86_64-java11-boringssl
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
-            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-boringssl-static"
+            docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-boringssl-static-affected-and-dependents"
           - setup: linux-x86_64-java11-pooled
             docker-compose-build: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml build"
             docker-compose-run: "-f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml run build-leak-pooled-affected-only"
@@ -463,7 +463,7 @@ jobs:
 
       - name: Build project with leak detection
         env:
-          # ALL, NONE or the comma separated list of modules, only used by the build-affected-only service
+          # ALL, NONE or the comma separated list of modules, only used by the build-*-affected-* services
           # (see .github/scripts/mvn_affected.sh), all other services always build everything.
           NETTY_AFFECTED_MODULES: ${{ needs.detect-affected.outputs.modules }}
         run: docker compose ${{ matrix.docker-compose-run }} | tee build-leak.output
