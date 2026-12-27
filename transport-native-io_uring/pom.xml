@@ -61,6 +61,7 @@
       <properties>
         <!-- Enable testsuite -->
         <skipTests>false</skipTests>
+        <forkCount>2</forkCount>
       </properties>
 
       <build>
