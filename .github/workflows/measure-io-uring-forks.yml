@@ -1,0 +1,119 @@
+# ----------------------------------------------------------------------------
+# Copyright 2026 The Netty Project
+#
+# The Netty Project licenses this file to you under the Apache License,
+# version 2.0 (the "License"); you may not use this file except in compliance
+# with the License. You may obtain a copy of the License at:
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations
+# under the License.
+# ----------------------------------------------------------------------------
+name: Compare io_uring test JVMs
+on:
+  push:
+    branches: [ci/measure-io-uring-forks]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'marco-schm/netty'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE: 13a428582893cf22002d23d7afb35cd0d5d1b7ef
+      PATCH: b7906140642133f79b603ec62fcc5426e8a8abdd
+      MAVEN_OPTS: -Xmx6g -Dhttp.keepAlive=false -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.connectionMaxTtl=240
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check revisions
+        run: |
+          test "$(git rev-parse HEAD^)" = "$PATCH"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
+          git diff "$BASE" "$PATCH"
+          git checkout --detach "$BASE"
+          mkdir -p ~/.m2
+          cp .github/maven-ci-settings.xml ~/.m2/settings.xml
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/.m2/repository
+          key: cache-maven-linux-${{ hashFiles('**/pom.xml') }}
+          restore-keys: cache-maven-linux-
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build the Netty CI image for JDK 11
+        run: |
+          docker buildx build --load --build-arg java_version=11.0.30-zulu \
+            --cache-from type=registry,ref=ghcr.io/netty/netty-build-cache:centos7 \
+            -t netty:centos-7-1.11 -f docker/Dockerfile.centos7 docker
+      - name: Prime dependencies and run both revisions twice
+        shell: bash
+        run: |
+          set -euo pipefail
+          module=transport-native-io_uring
+          run_module() {
+            docker compose -f docker/docker-compose.yaml -f docker/docker-compose.centos-7.111.yaml \
+              run -T --no-deps --rm build-leak-boringssl-static /bin/bash -lc '
+                ./mvnw -B -ntp -Pboringssl,leak -Dio.netty.testsuite.badHost=netty.io \
+                  -Dxml.skip=true -Drevapi.skip=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true "$@"
+                result=$?
+                for metric in memory.peak cpu.stat; do
+                  if test -r "/sys/fs/cgroup/$metric"; then
+                    echo "Container $metric"
+                    cat "/sys/fs/cgroup/$metric"
+                  fi
+                done
+                exit "$result"
+              ' -- -pl "$module" "$@"
+          }
+          run_module -am -DskipTests=true -T1C clean install > "$RUNNER_TEMP/prime.log" 2>&1 || {
+            tail -100 "$RUNNER_TEMP/prime.log"
+            exit 1
+          }
+          for sample in base1 patch1 patch2 base2; do
+            case "$sample" in
+              base*) revision=$BASE ;;
+              patch*) revision=$PATCH ;;
+            esac
+            git checkout --detach "$revision"
+            test "$(git rev-parse HEAD)" = "$revision"
+            echo "Sample $sample $revision"
+            log="$RUNNER_TEMP/$sample.log"
+            start=$SECONDS
+            run_module clean install > "$log" 2>&1 || {
+              tail -100 "$log"
+              exit 1
+            }
+            echo "Elapsed $((SECONDS-start)) seconds"
+            ./.github/scripts/check_build_result.sh "$log"
+            ./.github/scripts/check_leak.sh "$log"
+            grep -aE 'Total time:|Tests run: .*Skipped: [0-9]+$|Container (memory.peak|cpu.stat)|^usage_usec |^[0-9]+$' "$log" | tail -15
+            python3 - "$module" "$sample" <<'PY'
+          import collections, json, os, pathlib, sys
+          import xml.etree.ElementTree as ET
+          module, sample = sys.argv[1:]
+          suites = [ET.parse(p) for p in pathlib.Path(module, 'target/surefire-reports').glob('TEST-*.xml')]
+          cases = sorted((t.get('classname'), t.get('name'), t.find('skipped') is not None)
+                         for s in suites for t in s.iter('testcase'))
+          if not any(c.endswith('.IoUringSocketReadPendingTest') and not skipped for c, _, skipped in cases):
+              sys.exit('Native io_uring test did not run')
+          print(sample, len(suites), 'reports', len(cases), 'cases', sum(t[2] for t in cases), 'skipped')
+          ref = pathlib.Path(os.environ['RUNNER_TEMP'], 'reference.json')
+          if sample == 'base1':
+              ref.write_text(json.dumps(cases))
+          else:
+              before = collections.Counter(map(tuple, json.loads(ref.read_text())))
+              now = collections.Counter(cases)
+              if before != now:
+                  print('Missing', list((before-now).items())[:10], 'added', list((now-before).items())[:10])
+                  sys.exit('Test selection or skip status changed')
+          PY
+          done
